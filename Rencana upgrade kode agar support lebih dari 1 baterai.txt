@@ -1,0 +1,5 @@
+Jika kedepannya Anda ingin meng-upgrade kode ini untuk Multi-Baterai (BMS Paralel), hal yang perlu dikonsep/dirombak:
+
+Sistem Scanning Alamat (Auto-Detect): ESP8266 akan mengecek ketersediaan balasan dari rentang 214 hingga 221 ketika awal dinyalakan, dan menyimpan daftar baterai yang aktif (terhubung).
+Array of Struct: Menyediakan array variable memori untuk banyak baterai, seperti BatteryData batteries[4]; (bila Anda punya maksimal 4 baterai).
+Perubahan UI Web: Mengubah JSON agar membungkus data dalam format array of objects, dan sisi antarmuka web nya dibuat fleksibel untuk merender kolom baru (atau menu Tabs dropdown) otomatis sesuai jumlah baterai yang mengirimkan data valid.

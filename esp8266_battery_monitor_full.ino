@@ -59,6 +59,7 @@ struct BatteryData {
   float    batteryVoltage  = 0;   // V,   0x0001, x0.01
   float    batteryCurrent  = 0;   // A,   0x0002, x0.01, signed
   uint16_t soc              = 0;  // %,   0x0003
+  uint16_t soh              = 0;  // %,   0x0004
   int16_t  maxCellTemp      = 0;  // C,   0x0005
   int16_t  minCellTemp      = 0;  // C,   0x0006
   uint16_t moduleMode       = 0xFFFF; // 0x000E
@@ -209,6 +210,7 @@ void readBatteryData() {
     battery.batteryVoltage = regs[1] * 0.01f;
     battery.batteryCurrent = ((int16_t)regs[2]) * 0.01f;
     battery.soc             = regs[3];
+    battery.soh             = regs[4];
     battery.maxCellTemp     = (int16_t)regs[5];
     battery.minCellTemp     = (int16_t)regs[6];
     battery.moduleMode      = regs[14];
@@ -219,7 +221,11 @@ void readBatteryData() {
   ok = modbusReadRegisters(0x0012, 16, regs);
   battery.blockOk[blockIdx++] = ok;
   if (ok) {
-    for (int i = 0; i < 16; i++) battery.cellTemp[i] = (int16_t)regs[i];
+    for (int i = 0; i < 16; i++) {
+      int16_t t = (int16_t)regs[i];
+      if (t < -100 || t > 150) t = 0; // Filter nilai dummy/error (misal -999) menjadi 0
+      battery.cellTemp[i] = t;
+    }
   }
   delay(50);
 
@@ -227,7 +233,13 @@ void readBatteryData() {
   ok = modbusReadRegisters(0x0022, 16, regs);
   battery.blockOk[blockIdx++] = ok;
   if (ok) {
-    for (int i = 0; i < 16; i++) battery.cellVoltage[i] = regs[i] * 0.001f;
+    for (int i = 0; i < 16; i++) {
+      if (regs[i] == 0xFFFF) {
+        battery.cellVoltage[i] = 0.0f; // Filter nilai tak hingga/terputus (0xFFFF = open circuit)
+      } else {
+        battery.cellVoltage[i] = regs[i] * 0.001f;
+      }
+    }
   }
   delay(50);
 
@@ -426,6 +438,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="card"><div class="label">Tegangan Busbar</div><div class="value"><span id="vBusbar">--</span><span class="unit">V</span></div></div>
         <div class="card"><div class="label">Arus</div><div class="value"><span id="current">--</span><span class="unit">A</span></div></div>
         <div class="card"><div class="label">SOC</div><div class="value"><span id="soc">--</span><span class="unit">%</span></div></div>
+        <div class="card"><div class="label">SOH</div><div class="value"><span id="soh">--</span><span class="unit">%</span></div></div>
         <div class="card"><div class="label">Suhu Max Cell</div><div class="value"><span id="tMax">--</span><span class="unit">°C</span></div></div>
         <div class="card"><div class="label">Suhu Min Cell</div><div class="value"><span id="tMin">--</span><span class="unit">°C</span></div></div>
         <div class="card"><div class="label">Mode</div><div class="value" style="font-size:16px" id="mode">--</div></div>
@@ -474,7 +487,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <h2>Informasi Perangkat</h2>
       <table>
         <tr><td>Model Baterai</td><td id="model">--</td></tr>
-        <tr><td>Jumlah Cell</td><td id="numCells">--</td> Cell</tr>
+        <tr><td>Jumlah Cell</td><td id="numCells">-- Cell</td></tr>
         <tr><td>Kapasitas Baterai</td><td id="capacity">-- Ah</td></tr>
         <tr><td>Manufacturer</td><td id="mfr">--</td></tr>
       </table>
@@ -511,6 +524,7 @@ function updateData() {
       document.getElementById('vBusbar').innerText  = fmt(d.busbarVoltage, 2);
       document.getElementById('current').innerText  = fmt(d.batteryCurrent, 2);
       document.getElementById('soc').innerText      = d.soc;
+      document.getElementById('soh').innerText      = d.soh;
       document.getElementById('tMax').innerText     = d.maxCellTemp;
       document.getElementById('tMin').innerText     = d.minCellTemp;
       document.getElementById('mode').innerText     = d.moduleModeText;
@@ -576,6 +590,7 @@ void handleData() {
   json += "\"batteryVoltage\":" + String(battery.batteryVoltage, 2) + ",";
   json += "\"batteryCurrent\":" + String(battery.batteryCurrent, 2) + ",";
   json += "\"soc\":" + String(battery.soc) + ",";
+  json += "\"soh\":" + String(battery.soh) + ",";
   json += "\"maxCellTemp\":" + String(battery.maxCellTemp) + ",";
   json += "\"minCellTemp\":" + String(battery.minCellTemp) + ",";
   json += "\"moduleMode\":" + String(battery.moduleMode) + ",";
