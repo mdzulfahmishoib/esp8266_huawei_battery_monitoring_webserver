@@ -1,0 +1,273 @@
+HUAWEI LITHIUM BATTERY MODBUS COMMUNICATIONS PROTOCOL
+Model: ESM-4850A1 / ESM-48100A1
+Issue: 1.02 (2019-10-15)
+Sumber: Huawei Proprietary and Confidential (dirangkum untuk referensi teknis)
+
+===========================================================
+1. PENDAHULUAN
+===========================================================
+Dokumen ini mendefinisikan protokol komunikasi antara:
+- Slave node : Baterai lithium ESM-4850A1 / ESM-48100A1
+- Master node: Modul monitoring (host)
+
+Fungsi utama protokol:
+1. Master membaca informasi dari slave via perintah READ.
+2. Master menulis/mengonfigurasi parameter & kontrol aksi via perintah WRITE.
+
+Komunikasi bersifat question-and-answer (master selalu memulai).
+Mendukung topologi 1 master - banyak slave pada satu bus, tiap slave
+harus punya alamat unik.
+
+===========================================================
+2. ISTILAH
+===========================================================
+- Master node       : pihak yang memulai permintaan komunikasi.
+- Slave node        : pihak yang merespons permintaan komunikasi.
+- Slave node address: rentang 1–247 (dapat dikonfigurasi).
+- Broadcast address : tetap bernilai 0.
+- Register address  : disimpan dalam 2 byte.
+
+===========================================================
+3. GAMBARAN UMUM PROTOKOL
+===========================================================
+Layer protokol Modbus (untuk produk energi):
+  1) Application layer
+  2) Data link layer
+  3) Physical layer
+
+===========================================================
+4. PHYSICAL LAYER
+===========================================================
+- Media: RS485 (2-wire atau 4-wire) via serial port.
+- Baud rate: 9600 / 19200 / 38400 / 115200 bps (atau lebih tinggi).
+- Mode transfer: asynchronous RTU.
+- Frame: 1 start bit + 8 data bit + 2 stop bit = 11 bit total
+  (pada protokol khusus baterai lithium ini: 1 stop bit saja — lihat bab 6).
+
+===========================================================
+5. DATA LINK LAYER
+===========================================================
+5.1 Addressing Mode
+  Broadcast Address : 0
+  Slave Node Address: 1–247
+  Reserved          : 248–255
+
+5.2 Frame Structure
+  | Address | Function Code | Data      | CRC     |
+  | 1 byte  | 1 byte        | 2xN bytes | 2 bytes |
+  Catatan:
+  - Ukuran frame maksimum: 256 byte.
+  - Pada CRC code, bit paling kiri adalah least significant.
+  - Definisi frame di dokumen ini hanya mencakup Function Code + Data
+    (alamat & CRC tidak ditulis ulang tiap tabel).
+
+5.3 Data Encoding
+  - Modbus menggunakan representasi big-endian untuk alamat & data payload.
+  - Byte paling signifikan dikirim lebih dulu.
+  - Contoh: Register 16-bit bernilai 0x1234 -> byte pertama dikirim 0x12,
+    lalu 0x34.
+
+5.4 Interaction Process
+  - Komunikasi selalu diinisiasi oleh master; slave tidak pernah memulai.
+  - Unicast: slave mengirim satu respons untuk tiap request.
+    Jika master tidak menerima respons dalam 500 ms -> dianggap timeout.
+  - Broadcast: slave menerima instruksi tapi TIDAK mengirim respons.
+
+5.5 CRC Checking
+  CRC 16-bit dihitung atas semua byte sebelum kode CRC.
+  Kode referensi (C):
+
+  unsigned short count_CRC(unsigned char *addr, int num)
+  {
+      unsigned short CRC = 0xFFFF;
+      int i;
+      while (num--)
+      {
+          CRC ^= *addr++;
+          for (i = 0; i < 8; i++)
+          {
+              if (CRC & 1)
+              {
+                  CRC >>= 1;
+                  CRC ^= 0xA001;
+              }
+              else
+              {
+                  CRC >>= 1;
+              }
+          }
+      }
+      return CRC;
+  }
+
+===========================================================
+6. SPESIFIKASI KHUSUS PROTOKOL INI
+===========================================================
+1. Alamat Lithium Battery: rentang 214–221 dan 224–231.
+   Default alamat = 214.
+2. Baud rate default: 9600 bps.
+3. Data field maksimum dalam satu frame: 64 byte (maks. 32 register).
+4. Catatan tambahan:
+   - Frame: 1 start bit + 8 data bit + 1 stop bit = 10 bit total.
+   - CRC menggunakan algoritma perhitungan di bab 5.5.
+
+===========================================================
+7. APPLICATION LAYER
+===========================================================
+7.1 Daftar Function Code
+  | Function Code | Nama                          | Keterangan                                   |
+  | 0x03           | Read command                  | Membaca satu/beberapa register berurutan     |
+  | 0x06           | Single-register write command | Menulis ke satu register                     |
+  | 0x10           | Multiple-register write cmd   | Menulis ke beberapa register berurutan       |
+
+7.2 Daftar Exception Code
+  | Kode | Nama                        | Deskripsi                                                    |
+  | 0x01 | Illegal Function Code       | Function code tidak didukung Modbus                          |
+  | 0x02 | Illegal Data Address        | Alamat data tidak valid / di luar rentang register           |
+  | 0x03 | Illegal Data Value          | Data tidak valid (mis. error CRC)                            |
+  | 0x04 | Slave Node Execution Failed | Slave gagal merespons                                        |
+  | 0x05 | Confirm                     | Slave butuh waktu lama eksekusi, kirim pesan "diterima"      |
+  |      |                             | sebelum komunikasi timeout (transparent data transmission)   |
+
+7.3 Reading & Writing Registers
+
+  7.3.1 Register Read Command (Function Code 0x03)
+    Request (Master -> Slave):
+      | Function Code         | 1 byte  | 0x03            |
+      | Register Start Address| 2 bytes | 0x0000–0xFFFF   |
+      | Number of Registers   | 2 bytes | 1–125           |
+
+    Normal Response (Slave -> Master):
+      | Function Code   | 1 byte    | 0x03  |
+      | Number of Bytes | 1 byte    | 2xN   |
+      | Register Value  | 2xN bytes |       |
+      (N = jumlah register)
+
+    Abnormal Response:
+      | Error Code     | 1 byte | 0x83                    |
+      | Exception Code | 1 byte | lihat Daftar Exception  |
+
+  7.3.2 Single-Register Write Command (Function Code 0x06)
+    Request:
+      | Function Code    | 1 byte  | 0x06           |
+      | Register Address | 2 bytes | 0x0000–0xFFFF  |
+      | Register Value   | 2 bytes | 0x0000–0xFFFF  |
+
+    Normal Response: (format sama dengan request)
+      | Function Code    | 1 byte  | 0x06           |
+      | Register Address | 2 bytes | 0x0000–0xFFFF  |
+      | Register Value   | 2 bytes | 0x0000–0xFFFF  |
+
+    Abnormal Response:
+      | Error Code     | 1 byte | 0x86 |
+      | Exception Code | 1 byte | lihat Daftar Exception |
+
+  7.3.3 Multiple-Register Write Command (Function Code 0x10)
+    Request:
+      | Function Code          | 1 byte  | 0x10            |
+      | Register Start Address | 2 bytes | 0x0000–0xFFFF   |
+      | Number of Registers    | 2 bytes | 0x0000–0x007b   |
+      | Number of Bytes        | 1 byte  | 2xN             |
+      | Register Value         | 2 bytes | Value           |
+
+    Normal Response:
+      | Function Code    | 1 byte  | 0x10           |
+      | Register Address | 2 bytes | 0x0000–0xFFFF  |
+      | Number of Registers | 2 bytes | 0x0000–0x007b |
+
+    Abnormal Response:
+      | Error Code     | 1 byte | 0x90                   |
+      | Exception Code | 1 byte | lihat Daftar Exception |
+
+===========================================================
+8. SIGNAL LIST (DAFTAR REGISTER)
+===========================================================
+
+8.1 Collecting Signals (Register Data / Read-only umumnya)
+
+  | Nama Signal                     | Unit  | Alamat Register  | Tipe Data       | Keterangan |
+  |----------------------------------|-------|-------------------|-----------------|------------|
+  | Busbar voltage                  | V     | 0x0000            | Unsigned int16  | Presisi 0.01 |
+  | Battery voltage                 | V     | 0x0001            | Unsigned int16  | Presisi 0.01 |
+  | Battery current                 | A     | 0x0002            | Signed int16    | Presisi 0.01 |
+  | Remaining Battery Capacity (SOC)| %     | 0x0003            | Unsigned int16  | Presisi 1 |
+  | Reserved                        |       | 0x0004            |                 | |
+  | Maximum cell temperature        | °C    | 0x0005            | Signed int16    | Presisi 1 |
+  | Minimum cell temperature        | °C    | 0x0006            | Signed int16    | Presisi 1 |
+  | Reserved                        |       | 0x0007–0x000D     |                 | |
+  | Module mode                     |       | 0x000E            | Unsigned int16  | 0:hibernating;1:low power;2:charge;3:discharge;4:standby;0xFFFF:unknown |
+  | Reserved                        |       | 0x000F–0x0011     | Unsigned int16  | |
+  | Cell 1–16 temperature           | °C    | 0x0012–0x0021     | Signed int16    | Presisi 1 (1 register per cell, berurutan) |
+  | Cell 1–16 voltage               | V     | 0x0022–0x0031     | Unsigned int16  | Presisi 0.001 (1 register per cell, berurutan) |
+  | Reserved                        |       | 0x0032–0x0041     | Unsigned int16  | |
+  | Battery discharge times         | Times | 0x0042–0x0043     | Unsigned int32  | Statistik (4 byte). Dihitung tiap kali mode berpindah ke discharge & durasi discharge >5 menit |
+  | Discharge AH                    | AH    | 0x0044–0x0045     | Unsigned int32  | Statistik (4 byte) |
+  | Critical battery alarm status 1 |       | 0x0046            | Unsigned int16  | Bit-mapped. 1=alarm,0=normal/reserved. Bit0=warning; Bit1–6=fault; Bit7–15=reserved |
+  | Critical battery alarm status 2 |       | 0x0047            | Unsigned int16  | Bit-mapped. Bit0–15=fault. (Untuk sel >16, cek register 0x0320) |
+  | Major battery alarm status      |       | 0x0048            | Unsigned int16  | Bit-mapped. Bit0–14=protection; Bit15=reserved |
+  | Minor battery alarm status      |       | 0x0049            | Unsigned int16  | Bit-mapped. Bit0–9=warning; Bit10–15=reserved |
+  | Module alarm status             |       | 0x004A            | Unsigned int16  | Bit-mapped. Bit0,2,4,9,10,12=warning; Bit3,5,7,8,11=protection; Bit6,13=fault; Bit14–15=reserved |
+  | Software version                |       | 0x0101            | Unsigned int16  | |
+  | Hardware version                |       | 0x0102            | Unsigned int16  | |
+  | BootLoader version              |       | 0x0103            | Unsigned int16  | |
+  | Device type                     |       | 0x0104            | Unsigned int16  | 0x01=BMS & baterai lithium terintegrasi; 0x02=BMS & baterai terpisah |
+  | Manufacturer                    |       | 0x0105            | Unsigned int16  | 0x00 = Huawei |
+  | Sub-software ID                 |       | 0x0106            | Unsigned int16  | |
+  | Battery capacity                | Ah    | 0x0107            | Unsigned int16  | Presisi 1 |
+  | Number of battery cells         | Cell  | 0x010F            | Unsigned int16  | |
+  | Output power                    | W     | 0x0204            | Unsigned int16  | Presisi 1 |
+  | External busbar voltage         | V     | 0x0205            | Unsigned int16  | Presisi 0.01 |
+  | Accumulated Battery Running Time| Hour  | 0x0209–0x020A     | Unsigned int32  | Statistik (4 byte) |
+  | Cell 17–24 temperature          | °C    | 0x0300–0x0307     | Signed int16    | Presisi 1. Hanya valid jika jumlah sel >16 |
+  | Cell 17–24 voltage              | V     | 0x0310–0x0317     | Unsigned int16  | Presisi 0.001. Hanya valid jika jumlah sel >16 |
+  | Critical battery alarm status 3 |       | 0x0320            | Unsigned int16  | Bit-mapped. Bit0–7=fault; Bit8–15=reserved. Hanya valid jika jumlah sel >16 |
+  | Report battery model            |       | 0x0332–0x033D     | Unsigned int16  | String ASCII (contoh: "ESM-48100B1" -> 0x4553 0x4D5F 0x3438 0x3130 0x3042 0x31FF 0xFFFF ... ) |
+  | Discharge WH                    | WH    | 0x0342–0x0343     | Unsigned int32  | Statistik (4 byte) |
+
+8.2 Setting Parameter Signals (Read/Write)
+
+  | No | Nama   | Alamat Register | Range      |
+  |----|--------|------------------|------------|
+  | 1  | Year   | 0x1000           | 2000–2199  |
+  | 2  | Month  | 0x1001           | 1–12       |
+  | 3  | Day    | 0x1002           | 1–31       |
+  | 4  | Hour   | 0x1003           | 0–23       |
+  | 5  | Minute | 0x1004           | 0–59       |
+  | 6  | Second | 0x1005           | 0–59       |
+
+  Catatan: saat parameter di-set, perintah pembacaan sinyal juga harus
+  didukung (register harus readable & writable).
+
+===========================================================
+9. DATA TYPE DESCRIPTION
+===========================================================
+  | Tipe Data       | Deskripsi                     | Nilai Invalid |
+  |------------------|--------------------------------|----------------|
+  | Unsigned int 32  | Integer tak bertanda (4 byte)  | 0xFFFFFFFF     |
+  | Unsigned int 16  | Integer tak bertanda (2 byte)  | 0xFFFF         |
+  | Signed int 16    | Integer bertanda (2 byte)      | 0x8000         |
+  | Unsigned int 8   | Integer tak bertanda (1 byte)  | 0xFF           |
+  | Signed int 8     | Integer bertanda (1 byte)      | 0x80           |
+
+===========================================================
+10. DATA TRANSMISSION AND RECEPTION
+===========================================================
+Aturan skala nilai berdasarkan presisi (precision) pada tabel register:
+  - Presisi 0.1  (1 desimal) -> nilai TX/RX dikalikan 10
+  - Presisi 0.01 (2 desimal) -> nilai TX/RX dikalikan 100
+  - Presisi 0.001(3 desimal) -> nilai TX/RX dikalikan 1000
+
+Contoh: Battery voltage presisi 0.01 -> jika nilai aktual 53.12 V,
+maka nilai register yang dikirim/diterima = 5312 (0x14C0).
+
+===========================================================
+CATATAN TAMBAHAN UNTUK PENGGUNAAN DI AI LAIN
+===========================================================
+- Dokumen asli berlabel "Huawei Proprietary and Confidential" —
+  gunakan file ini hanya untuk kebutuhan teknis internal/analisis pribadi.
+- Semua alamat register dalam heksadesimal (0x...).
+- Precision berarti hasil pembacaan mentah (raw register value) harus
+  dibagi dengan faktor precision untuk mendapatkan nilai fisik
+  sebenarnya (dan dikalikan faktor sama saat menulis/TX).
+- File ini adalah RINGKASAN TERSTRUKTUR dari PDF asli
+  "Lithium Battery Modbus Communications Protocol (Issue 1.02, 2019-10-15)".
