@@ -16,8 +16,15 @@
 #define TX_PIN          12    // GPIO12 (D6) -> RXD modul RS485-TTL
 #define RX_PIN          14    // GPIO14 (D5) -> TXD modul RS485-TTL
 #define MODBUS_BAUD     9600
-#define SLAVE_ADDRESS   214   // Hasil testing: 214 (0xD6) 
+// Huawei battery slave-address ranges from the technical protocol:
+// 214-221 and 224-231. Default address is 214.
+#define BATTERY_ADDR_RANGE1_START 214
+#define BATTERY_ADDR_RANGE1_END   221
+#define BATTERY_ADDR_RANGE2_START 224
+#define BATTERY_ADDR_RANGE2_END   231
 #define MODBUS_TIMEOUT_MS 500
+#define DISCOVERY_REGISTER        0x0000
+#define DISCOVERY_REGISTER_COUNT  1
 
 SoftwareSerial rs485(RX_PIN, TX_PIN);
 ESP8266WebServer server(80);
@@ -66,7 +73,12 @@ struct BatteryData {
   bool blockOk[8] = {false, false, false, false, false, false, false, false}; 
 };
 
-BatteryData battery; 
+BatteryData battery;
+
+// Address discovered automatically at startup.
+// 0 means no battery has been discovered yet.
+uint8_t slaveAddress = 0;
+bool batteryDetected = false;
 
 const unsigned long READ_INTERVAL_MS = 5000;
 unsigned long lastReadAttempt = 0; 
@@ -91,9 +103,13 @@ uint16_t modbusCRC16(const uint8_t *buf, int len) {
 // ----------------------------------------------------------------------
 // BACA N REGISTER
 // ----------------------------------------------------------------------
-bool modbusReadRegisters(uint16_t startAddr, uint16_t numRegs, uint16_t *regOut) {
-  uint8_t request[8]; 
-  request[0] = SLAVE_ADDRESS;
+bool modbusReadRegisters(uint8_t slaveAddr, uint16_t startAddr, uint16_t numRegs, uint16_t *regOut) {
+  if (slaveAddr == 0 || slaveAddr > 247 || numRegs == 0 || numRegs > 32) {
+    return false;
+  }
+
+  uint8_t request[8];
+  request[0] = slaveAddr;
   request[1] = 0x03; 
   request[2] = (startAddr >> 8) & 0xFF; 
   request[3] = startAddr & 0xFF;
@@ -122,11 +138,19 @@ bool modbusReadRegisters(uint16_t startAddr, uint16_t numRegs, uint16_t *regOut)
     }
   }
 
-  if (idx < 5) return false; 
-  if (response[1] == (0x03 | 0x80)) return false;
-  if (response[1] != 0x03) return false; 
+  if (idx < 5) return false;
 
-  uint8_t byteCount = response[2]; 
+  // A valid response must come from the address we queried.
+  if (response[0] != slaveAddr) return false;
+
+  // Exception response for function 0x03.
+  if (response[1] == (0x03 | 0x80)) return false;
+  if (response[1] != 0x03) return false;
+
+  uint8_t byteCount = response[2];
+  uint8_t expectedByteCount = numRegs * 2;
+  if (byteCount != expectedByteCount) return false;
+
   int expectedLen = 3 + byteCount + 2;
   if (idx < expectedLen) return false; 
   uint16_t receivedCRC = response[expectedLen - 2] | (response[expectedLen - 1] << 8);
@@ -141,6 +165,51 @@ bool modbusReadRegisters(uint16_t startAddr, uint16_t numRegs, uint16_t *regOut)
   }
 
   return true; 
+}
+
+// ----------------------------------------------------------------------
+// AUTO DISCOVERY BATTERY ADDRESS
+// ----------------------------------------------------------------------
+// The protocol defines battery addresses only in these ranges:
+// 214-221 and 224-231. We probe register 0x0000 using function 0x03.
+// A battery is considered found only when a complete valid Modbus response
+// with matching address and CRC is received.
+bool scanBatteryAddress() {
+  const uint8_t ranges[][2] = {
+    {BATTERY_ADDR_RANGE1_START, BATTERY_ADDR_RANGE1_END},
+    {BATTERY_ADDR_RANGE2_START, BATTERY_ADDR_RANGE2_END}
+  };
+
+  uint16_t testRegister = 0;
+
+  batteryDetected = false;
+  slaveAddress = 0;
+
+  Serial.println();
+  Serial.println("[Modbus] Starting battery address discovery...");
+
+  for (uint8_t range = 0; range < 2; range++) {
+    for (uint8_t addr = ranges[range][0]; addr <= ranges[range][1]; addr++) {
+      Serial.printf("[Modbus] Probing address %u... ", addr);
+
+      if (modbusReadRegisters(addr, DISCOVERY_REGISTER,
+                              DISCOVERY_REGISTER_COUNT, &testRegister)) {
+        slaveAddress = addr;
+        batteryDetected = true;
+
+        Serial.printf("FOUND (register 0x%04X = %u)\n",
+                      DISCOVERY_REGISTER, testRegister);
+        Serial.printf("[Modbus] Selected battery address: %u\n", slaveAddress);
+        return true;
+      }
+
+      Serial.println("no response");
+      delay(20);
+    }
+  }
+
+  Serial.println("[Modbus] No Huawei battery found in supported address ranges.");
+  return false;
 }
 
 // ----------------------------------------------------------------------
@@ -162,10 +231,15 @@ String decodeAsciiRegisters(uint16_t *regs, int count) {
 // BACA SELURUH DATA BATERAI
 // ----------------------------------------------------------------------
 void readBatteryData() {
+  if (!batteryDetected || slaveAddress == 0) {
+    battery.valid = false;
+    return;
+  }
+
   uint16_t regs[32]; 
   bool ok; 
   int blockIdx = 0;
-  ok = modbusReadRegisters(0x0000, 15, regs); 
+  ok = modbusReadRegisters(slaveAddress, 0x0000, 15, regs); 
   battery.blockOk[blockIdx++] = ok; 
   if (ok) {
     battery.busbarVoltage  = regs[0] * 0.01f;
@@ -179,7 +253,7 @@ void readBatteryData() {
   }
   delay(50); 
 
-  ok = modbusReadRegisters(0x0012, 16, regs); 
+  ok = modbusReadRegisters(slaveAddress, 0x0012, 16, regs); 
   battery.blockOk[blockIdx++] = ok;
   if (ok) {
     for (int i = 0; i < 16; i++) { 
@@ -189,7 +263,7 @@ void readBatteryData() {
     }
   }
   delay(50);
-  ok = modbusReadRegisters(0x0022, 16, regs); 
+  ok = modbusReadRegisters(slaveAddress, 0x0022, 16, regs); 
   battery.blockOk[blockIdx++] = ok; 
   if (ok) {
     for (int i = 0; i < 16; i++) { 
@@ -202,7 +276,7 @@ void readBatteryData() {
   }
   delay(50); 
 
-  ok = modbusReadRegisters(0x0042, 9, regs); 
+  ok = modbusReadRegisters(slaveAddress, 0x0042, 9, regs); 
   battery.blockOk[blockIdx++] = ok;
   if (ok) {
     battery.dischargeTimes  = ((uint32_t)regs[0] << 16) | regs[1];
@@ -215,7 +289,7 @@ void readBatteryData() {
   }
   delay(50); 
 
-  ok = modbusReadRegisters(0x0101, 15, regs); 
+  ok = modbusReadRegisters(slaveAddress, 0x0101, 15, regs); 
   battery.blockOk[blockIdx++] = ok;
   if (ok) {
     battery.manufacturer      = regs[4];
@@ -224,7 +298,7 @@ void readBatteryData() {
     battery.numBatteryCells   = regs[14]; 
   }
   delay(50);
-  ok = modbusReadRegisters(0x0204, 7, regs); 
+  ok = modbusReadRegisters(slaveAddress, 0x0204, 7, regs); 
   battery.blockOk[blockIdx++] = ok; 
   if (ok) {
     battery.outputPower      = regs[0];
@@ -233,14 +307,14 @@ void readBatteryData() {
   }
   delay(50); 
 
-  ok = modbusReadRegisters(0x0320, 1, regs);
+  ok = modbusReadRegisters(slaveAddress, 0x0320, 1, regs);
   battery.blockOk[blockIdx++] = ok; 
   if (ok) {
     battery.alarmCritical3 = regs[0]; 
   }
   delay(50); 
 
-  ok = modbusReadRegisters(0x0332, 18, regs);
+  ok = modbusReadRegisters(slaveAddress, 0x0332, 18, regs);
   battery.blockOk[blockIdx++] = ok; 
   if (ok) {
     battery.batteryModel = decodeAsciiRegisters(regs, 12); 
@@ -487,7 +561,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         
         <div class="flex justify-between items-center">
           <h2 class="text-lg font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-            ${d.batteryModel || 'HUAWEI'} <span class="text-slate-400 font-semibold">#214</span>
+            ${d.batteryModel || 'HUAWEI'} <span class="text-slate-400 font-semibold">#${d.slaveAddress}</span>
           </h2>
           <span class="w-3 h-3 rounded-full ${d.valid ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}"></span>
         </div>
@@ -592,7 +666,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     if (!currentBatteryData) return;
     var d = currentBatteryData;
 
-    document.getElementById('modalTitle').innerText = (d.batteryModel || 'HUAWEI') + " - Address 214";
+    document.getElementById('modalTitle').innerText = (d.batteryModel || 'HUAWEI') + " - Address " + d.slaveAddress;
     document.getElementById('mSoc').innerText = d.soc + '%';
     document.getElementById('mSocBar').style.width = d.soc + '%';
     
@@ -722,7 +796,9 @@ void handleData() {
   unsigned long secondsAgo = battery.lastUpdateMs == 0 ? 0 : (millis() - battery.lastUpdateMs) / 1000; 
 
   String json = "{"; 
-  json += "\"valid\":" + String(battery.valid ? "true" : "false") + ","; 
+  json += "\"valid\":" + String(battery.valid ? "true" : "false") + ",";
+  json += "\"batteryDetected\":" + String(batteryDetected ? "true" : "false") + ",";
+  json += "\"slaveAddress\":" + String(slaveAddress) + ","; 
   json += "\"busbarVoltage\":" + String(battery.busbarVoltage, 2) + ","; 
   json += "\"batteryVoltage\":" + String(battery.batteryVoltage, 2) + ","; 
   json += "\"batteryCurrent\":" + String(battery.batteryCurrent, 2) + ","; 
@@ -811,7 +887,14 @@ void setup() {
   server.onNotFound(handleNotFound); 
   server.begin(); 
 
-  readBatteryData(); 
+  // Discover the battery address before starting normal Modbus reads.
+  // Supported Huawei battery ranges: 214-221 and 224-231.
+  if (scanBatteryAddress()) {
+    readBatteryData();
+  } else {
+    Serial.println("[Modbus] Monitoring started without a detected battery.");
+  }
+
   lastReadAttempt = millis();
 }
 
@@ -822,8 +905,16 @@ void loop() {
   server.handleClient(); 
 
   unsigned long now = millis();
-  if (now - lastReadAttempt >= READ_INTERVAL_MS) { 
-    lastReadAttempt = now; 
-    readBatteryData(); 
+  if (now - lastReadAttempt >= READ_INTERVAL_MS) {
+    lastReadAttempt = now;
+
+    if (!batteryDetected || slaveAddress == 0) {
+      // Retry discovery if no battery was found at startup.
+      if (scanBatteryAddress()) {
+        readBatteryData();
+      }
+    } else {
+      readBatteryData();
+    }
   }
 }
