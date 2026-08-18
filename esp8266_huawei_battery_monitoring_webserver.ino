@@ -561,7 +561,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div onclick="openModal(${idx})" class="cursor-pointer bg-white dark:bg-slate-900 rounded-xl p-5 shadow-sm border border-slate-200 dark:border-slate-800 hover:border-sky-500 dark:hover:border-sky-400 hover:shadow-md transition duration-200 space-y-4">
           <div class="flex justify-between items-center">
             <h2 class="text-lg font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-              ${d.batteryModel || 'HUAWEI'} <span class="text-sky-500 font-semibold">#${d.slaveAddress}</span>
+              ${d.batteryModel || 'HUAWEI'} <span class="text-slate-400 font-semibold">#${d.slaveAddress}</span>
             </h2>
             <span class="w-3 h-3 rounded-full ${d.valid ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}"></span>
           </div>
