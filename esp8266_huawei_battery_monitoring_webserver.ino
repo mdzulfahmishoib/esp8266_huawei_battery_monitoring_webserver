@@ -1,7 +1,7 @@
 /*
   ===========================================================================
   HUAWEI LITHIUM BATTERY MODBUS MONITOR (MULTI-BATTERY - TAILWIND CSS)
-  ESP8266 (Wemos D1 Mini)
+  ESP8266 (Wemos D1 Mini) - WITH ACCUMULATED CYCLE TIMES CALCULATION
   ===========================================================================
 */
 
@@ -53,10 +53,11 @@ struct BatteryData {
   float maxCellVoltage  = 0; 
   float diffCellVoltage = 0; 
 
-  uint32_t dischargeTimes   = 0;
-  uint32_t dischargeAH      = 0; 
-  uint32_t dischargeWH      = 0;
-  uint32_t accumRunTimeHour = 0; 
+  uint32_t dischargeTimes        = 0;
+  uint32_t dischargeAH           = 0; 
+  uint32_t dischargeWH           = 0;
+  uint32_t accumRunTimeHour      = 0; 
+  uint32_t accumulatedCycleTimes = 0; // Kalkulasi Siklus Akumulasi Baterai
 
   uint16_t alarmCritical1 = 0; 
   uint16_t alarmCritical2 = 0; 
@@ -72,13 +73,13 @@ struct BatteryData {
   uint16_t outputPower       = 0; 
   float    extBusbarVoltage  = 0;
   String   batteryModel      = "";
-  bool blockOk[8] = {false, false, false, false, false, false, false, false}; 
+  bool blockOk[9] = {false, false, false, false, false, false, false, false, false}; 
 };
 
 BatteryData batteries[MAX_BATTERIES];
 uint8_t detectedAddresses[MAX_BATTERIES];
 uint8_t detectedCount = 0;
-uint8_t respondingCount = 0; // Variabel penampung jumlah baterai yang merespons
+uint8_t respondingCount = 0;
 
 const unsigned long READ_INTERVAL_MS = 5000;
 unsigned long lastReadAttempt = 0; 
@@ -294,6 +295,17 @@ void readSingleBatteryData(uint8_t idx) {
     batteries[idx].dischargeWH  = ((uint32_t)regs[16] << 16) | regs[17]; 
   }
 
+  delay(30);
+
+  // --------------------------------------------------------------------
+  // BACA ACCUMULATED CYCLE TIMES DARI REGISTER 0x7D6B
+  // --------------------------------------------------------------------
+  ok = modbusReadRegisters(addr, 0x7D6B, 2, regs);
+  batteries[idx].blockOk[blockIdx++] = ok;
+  if (ok) {
+    batteries[idx].accumulatedCycleTimes = ((uint32_t)regs[0] << 16) | regs[1];
+  }
+
   int nCells = batteries[idx].numBatteryCells;
   if (nCells < 1 || nCells > 24) nCells = 16; 
 
@@ -310,19 +322,21 @@ void readSingleBatteryData(uint8_t idx) {
     batteries[idx].diffCellVoltage = (maxV - minV) * 1000.0f;
   }
 
-  batteries[idx].valid = batteries[idx].blockOk[0]; // Hanya mengecek baterai/blok pertama
+  batteries[idx].valid = batteries[idx].blockOk[0];
   if (batteries[idx].valid) batteries[idx].lastUpdateMs = millis();
 
-  // Cetak ringkasan
-  Serial.printf("[Modbus] Total Status=%s | V=%.2fV I=%.2fA SOC=%u%%\n",
+  // Cetak ringkasan di Serial Monitor
+  Serial.printf("[Modbus] Status=%s | V=%.2fV I=%.2fA SOC=%u%% | Cycles=%u (DischargeAH=%uAh)\n",
                 batteries[idx].valid ? "OK" : "FAIL",
                 batteries[idx].batteryVoltage, 
                 batteries[idx].batteryCurrent, 
-                batteries[idx].soc);
+                batteries[idx].soc,
+                batteries[idx].accumulatedCycleTimes,
+                batteries[idx].dischargeAH);
 }
 
 void readAllBatteriesData() {
-  respondingCount = 0; // Reset hitungan sebelum pembacaan ulang
+  respondingCount = 0;
   
   for (uint8_t i = 0; i < detectedCount; i++) {
     readSingleBatteryData(i);
@@ -332,7 +346,6 @@ void readAllBatteriesData() {
     yield();
   }
 
-  // Menampilkan hasil akumulasi baterai yang merespons
   Serial.printf("[Modbus] Baterai merespons: %u / %u\n", respondingCount, detectedCount);
 }
 
@@ -439,12 +452,14 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           <div class="text-[11px] text-slate-400 mt-2">Full Capacity: <span id="mCapFull" class="font-medium text-slate-600 dark:text-slate-300">-- Ah</span></div>
         </div>
 
+        <!-- ACCUMULATED CYCLE TIMES & DISCHARGE TIMES -->
         <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 flex justify-between items-center">
           <div>
-            <div class="text-xs font-semibold text-slate-500 dark:text-slate-400">Cycle Count</div>
-            <div class="text-xs text-slate-400 mt-1">Last Updated: <span id="mLastUpdate">--</span></div>
+            <div class="text-xs font-semibold text-slate-500 dark:text-slate-400">Accumulated Cycle Times</div>
+            <div class="text-[11px] text-slate-400 mt-1">Discharge Times: <span id="mDischargeTimes" class="font-medium text-slate-600 dark:text-slate-300">--</span> Times</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">Last Updated: <span id="mLastUpdate">--</span></div>
           </div>
-          <div id="mCycles" class="text-2xl font-bold text-slate-800 dark:text-slate-100">0</div>
+          <div id="mCycles" class="text-3xl font-extrabold text-sky-600 dark:text-sky-400">0</div>
         </div>
 
         <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 space-y-2">
@@ -561,7 +576,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div onclick="openModal(${idx})" class="cursor-pointer bg-white dark:bg-slate-900 rounded-xl p-5 shadow-sm border border-slate-200 dark:border-slate-800 hover:border-sky-500 dark:hover:border-sky-400 hover:shadow-md transition duration-200 space-y-4">
           <div class="flex justify-between items-center">
             <h2 class="text-lg font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-              ${d.batteryModel || 'HUAWEI'} <span class="text-slate-400 font-semibold">#${d.slaveAddress}</span>
+              ${d.batteryModel || 'HUAWEI'} <span class="text-slate-400 font-semibold"> #${d.slaveAddress}</span>
             </h2>
             <span class="w-3 h-3 rounded-full ${d.valid ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}"></span>
           </div>
@@ -642,7 +657,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
           <div class="flex justify-between items-center text-[11px] text-slate-400 pt-0.5">
             <span>SOH: <strong class="text-emerald-500">${d.soh}%</strong></span>
-            <span>Cycles: <strong class="text-slate-600 dark:text-slate-300">${d.dischargeTimes || 0}</strong></span>
+            <span>Cycles: <strong class="text-slate-600 dark:text-slate-300">${d.accumulatedCycleTimes || 0}</strong></span>
             <span class="flex items-center gap-1">
               <i data-lucide="clock" class="w-3.5 h-3.5"></i> ${formatRunningTime(d.accumRunTimeHour || 0)}
             </span>
@@ -660,7 +675,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     var d = allBatteriesData[idx];
     if (!d) return;
 
-    document.getElementById('modalTitle').innerText = (d.batteryModel || 'HUAWEI') + "#" + d.slaveAddress;
+    document.getElementById('modalTitle').innerText = (d.batteryModel || 'HUAWEI') + " " + "#" + d.slaveAddress;
     document.getElementById('mSoc').innerText = d.soc + '%';
     document.getElementById('mSocBar').style.width = d.soc + '%';
     
@@ -671,7 +686,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     document.getElementById('mSohBar').style.width = d.soh + '%';
     document.getElementById('mCapFull').innerText = capAh + ' Ah';
 
-    document.getElementById('mCycles').innerText = d.dischargeTimes || 0;
+    document.getElementById('mCycles').innerText = d.accumulatedCycleTimes || 0;
+    document.getElementById('mDischargeTimes').innerText = d.dischargeTimes || 0;
     document.getElementById('mLastUpdate').innerText = d.secondsAgo + ' detik lalu';
     document.getElementById('mBusV').innerText = fmt(d.busbarVoltage, 2) + ' V';
     document.getElementById('mBatV').innerText = fmt(d.batteryVoltage, 2) + ' V';
@@ -817,6 +833,7 @@ void handleData() {
     json += "\"dischargeAH\":" + String(bat.dischargeAH) + ","; 
     json += "\"dischargeWH\":" + String(bat.dischargeWH) + ",";
     json += "\"accumRunTimeHour\":" + String(bat.accumRunTimeHour) + ","; 
+    json += "\"accumulatedCycleTimes\":" + String(bat.accumulatedCycleTimes) + ",";
 
     json += "\"alarmCritical1\":" + String(bat.alarmCritical1) + ",";
     json += "\"alarmCritical2\":" + String(bat.alarmCritical2) + ","; 
